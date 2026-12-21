@@ -15,12 +15,13 @@ Actualmente el repositorio implementa la **base funcional del Backend en Go**, e
   - Configuración fail-fast por variables de entorno, logging estructurado (`slog`) y pool de conexiones PostgreSQL (`pgxpool`).
   - Middlewares de recuperación de panics, CORS y autenticación JWT (`Bearer`).
   - Módulo `auth` completo: registro, login, renovación de tokens (`refresh`) y perfil del usuario autenticado (`me`), con tests unitarios.
+  - Módulo `users` completo: registro (`UPSERT`) y eliminación de `device_tokens` para Expo Push Notifications, con tests unitarios.
+  - Módulo `billing`: recepción de webhooks de RevenueCat con validación de secreto en tiempo constante, idempotencia transaccional y sincronización de `users.is_pro` / `pro_expires_at`, con tests unitarios.
+  - Cliente `push`: integración con Expo Push Notifications API v2 (`ExpoClient.SendToUser`) con tests usando `httptest.NewServer`.
   - Migraciones SQL iniciales para usuarios, tokens de dispositivos y eventos de suscripción.
   - Entorno contenerizado con `Dockerfile` multi-stage y `docker-compose.yml`.
 - **Planificado (definido en `architecture.md`, aún no creado en este repositorio):**
   - Aplicación móvil (`mobile/` con React Native + Expo + TypeScript).
-  - Módulo `internal/core/users` (gestión de perfil y registro de device tokens).
-  - Integración de webhooks de RevenueCat (`internal/platform/billing`) y envío de Expo Push Notifications (`internal/platform/push`).
   - Rate limiting en middleware y módulos de negocio por nicho (`internal/modules/`).
 
 ---
@@ -59,13 +60,25 @@ Actualmente el repositorio implementa la **base funcional del Backend en Go**, e
     │   └── 000001_init_base_tables.down.sql      # Reversión de tablas base e índices
     └── internal/
         ├── core/
-        │   └── auth/                             # Dominio de autenticación (Handler -> Service -> Repo)
-        │       ├── handler.go                    # Endpoints HTTP y mapeo de errores
-        │       ├── model.go                      # Entidad User, DTOs y errores de dominio
-        │       ├── repository.go                 # Interfaz Repository e implementación PostgreSQL
-        │       ├── service.go                    # Reglas de negocio, bcrypt y ciclo de vida JWT
-        │       └── service_test.go               # Tests unitarios del flujo de autenticación
+        │   ├── auth/                             # Dominio de autenticación (Handler -> Service -> Repo)
+        │   │   ├── handler.go                    # Endpoints HTTP y mapeo de errores
+        │   │   ├── model.go                      # Entidad User, DTOs y errores de dominio
+        │   │   ├── repository.go                 # Interfaz Repository e implementación PostgreSQL
+        │   │   ├── service.go                    # Reglas de negocio, bcrypt y ciclo de vida JWT
+        │   │   └── service_test.go               # Tests unitarios del flujo de autenticación
+        │   └── users/                            # Gestión de device tokens de usuario
+        │       ├── handler.go                    # Endpoints HTTP para device tokens
+        │       ├── model.go                      # Entidad DeviceToken, DTOs y errores de dominio
+        │       ├── repository.go                 # UPSERT, DELETE y consulta de tokens por usuario
+        │       ├── service.go                    # Validaciones de plataforma y token
+        │       └── service_test.go               # Tests unitarios de device tokens
         └── platform/                             # Infraestructura transversal reutilizable
+            ├── billing/                          # Webhooks de RevenueCat (idempotentes)
+            │   ├── handler.go                    # Endpoint webhook + verificación de Authorization
+            │   ├── model.go                      # Payload RevenueCat y tipos de acción
+            │   ├── repository.go                 # Transacción SQL (subscription_events + users)
+            │   ├── service.go                    # Reglas de eventos, UUID y constante de tiempo
+            │   └── service_test.go               # Tests unitarios de webhooks RevenueCat
             ├── config/
             │   └── config.go                     # Carga y validación de variables de entorno
             ├── database/
@@ -77,6 +90,9 @@ Actualmente el repositorio implementa la **base funcional del Backend en Go**, e
             │   ├── context.go                    # Helpers para user_id en context.Context
             │   ├── cors.go                       # Cabeceras CORS y manejo de OPTIONS
             │   └── recovery.go                   # Recuperación de panics con stack trace
+            ├── push/                             # Cliente de Expo Push Notifications API v2
+            │   ├── expo.go                       # ExpoClient.SendToUser y manejo de tickets
+            │   └── expo_test.go                  # Tests unitarios con httptest.NewServer
             └── response/
                 └── response.go                   # Respuestas JSON y formato estándar de errores
 ```
@@ -159,6 +175,9 @@ La migración inversa (`000001_init_base_tables.down.sql`) elimina los índices 
 | `POST` | `/api/v1/auth/login` | Pública | Autentica credenciales y retorna usuario + par de tokens JWT |
 | `POST` | `/api/v1/auth/refresh` | Pública | Valida un `refresh_token` y emite un nuevo par de tokens |
 | `GET` | `/api/v1/users/me` | `Bearer <access_token>` | Retorna el perfil público del usuario autenticado |
+| `POST` | `/api/v1/users/device-token` | `Bearer <access_token>` | Registra o reasigna (`UPSERT`) un Expo Push Token (`ios` \| `android`) |
+| `DELETE` | `/api/v1/users/device-token` | `Bearer <access_token>` | Elimina un Expo Push Token asociado al usuario autenticado |
+| `POST` | `/api/v1/webhooks/revenuecat` | `Authorization: <secret>` o `Bearer <secret>` | Procesa webhooks de RevenueCat de forma idempotente y actualiza `is_pro` |
 
 ### Ejemplos de payloads y respuestas
 
@@ -211,8 +230,50 @@ La migración inversa (`000001_init_base_tables.down.sql`) elimina los índices 
   }
   ```
 
+- **`POST /api/v1/users/device-token`** (`200 OK`, requiere `Bearer <access_token>`):
+  ```json
+  // Request
+  { "expo_push_token": "ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]", "platform": "ios" }
+
+  // Response
+  {
+    "id": "uuid",
+    "expo_push_token": "ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]",
+    "platform": "ios",
+    "updated_at": "2026-12-21T22:00:00Z"
+  }
+  ```
+
+- **`DELETE /api/v1/users/device-token`** (`200 OK`, requiere `Bearer <access_token>`):
+  ```json
+  // Request
+  { "expo_push_token": "ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]" }
+
+  // Response
+  { "status": "deleted" }
+  ```
+
+- **`POST /api/v1/webhooks/revenuecat`** (`200 OK`, requiere `Authorization: <REVENUECAT_WEBHOOK_SECRET>` o `Bearer <REVENUECAT_WEBHOOK_SECRET>`):
+  ```json
+  // Request (payload estándar de RevenueCat; permite campos adicionales)
+  {
+    "api_version": "1.0",
+    "event": {
+      "id": "evt_123",
+      "type": "INITIAL_PURCHASE",
+      "app_user_id": "uuid-del-usuario",
+      "product_id": "pro_monthly",
+      "store": "APP_STORE",
+      "expiration_at_ms": 1893456000000
+    }
+  }
+
+  // Response
+  { "status": "ok" }
+  ```
+
 ### Códigos de error frecuentes
-`INVALID_JSON` (`400`), `INVALID_EMAIL` (`400`), `INVALID_PASSWORD` (`400`), `UNAUTHORIZED` (`401`), `INVALID_TOKEN` (`401`), `INVALID_CREDENTIALS` (`401`), `INVALID_REFRESH_TOKEN` (`401`), `USER_NOT_FOUND` (`404`), `EMAIL_ALREADY_EXISTS` (`409`), `INTERNAL_SERVER_ERROR` (`500`), `DATABASE_UNAVAILABLE` (`503`).
+`INVALID_JSON` (`400`), `INVALID_BODY` (`400`), `INVALID_EMAIL` (`400`), `INVALID_PASSWORD` (`400`), `INVALID_PUSH_TOKEN` (`400`), `INVALID_PLATFORM` (`400`), `UNAUTHORIZED` (`401`), `INVALID_TOKEN` (`401`), `INVALID_CREDENTIALS` (`401`), `INVALID_REFRESH_TOKEN` (`401`), `USER_NOT_FOUND` (`404`), `EMAIL_ALREADY_EXISTS` (`409`), `INTERNAL_SERVER_ERROR` (`500`), `DATABASE_UNAVAILABLE` (`503`).
 
 ---
 
@@ -234,6 +295,7 @@ cp .env.example .env
 | `DATABASE_URL` | **Sí** | — | Cadena de conexión PostgreSQL (host `db` en Docker, `localhost` en local) |
 | `JWT_ACCESS_SECRET` | **Sí** | — | Clave secreta para firmar/validar access tokens |
 | `JWT_REFRESH_SECRET` | **Sí** | — | Clave secreta para firmar/validar refresh tokens |
+| `REVENUECAT_WEBHOOK_SECRET` | **Sí** en `staging`/`production` | `dev-revenuecat-webhook-secret` (en `development`) | Secreto compartido para validar el header `Authorization` de webhooks de RevenueCat |
 
 ---
 
