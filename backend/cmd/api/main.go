@@ -12,10 +12,13 @@ import (
 	"time"
 
 	"github.com/lucaaramos/boilerplate/backend/internal/core/auth"
+	"github.com/lucaaramos/boilerplate/backend/internal/core/users"
+	"github.com/lucaaramos/boilerplate/backend/internal/platform/billing"
 	"github.com/lucaaramos/boilerplate/backend/internal/platform/config"
 	"github.com/lucaaramos/boilerplate/backend/internal/platform/database"
 	"github.com/lucaaramos/boilerplate/backend/internal/platform/logger"
 	"github.com/lucaaramos/boilerplate/backend/internal/platform/middleware"
+	"github.com/lucaaramos/boilerplate/backend/internal/platform/push"
 	"github.com/lucaaramos/boilerplate/backend/internal/platform/response"
 )
 
@@ -44,6 +47,20 @@ func main() {
 	authService := auth.NewService(authRepo, cfg.JWTAccessSecret, cfg.JWTRefreshSecret)
 	authHandler := auth.NewHandler(authService, log)
 
+	// Dependency injection: Users & Device Tokens module
+	usersRepo := users.NewPostgresRepository(pool)
+	usersService := users.NewService(usersRepo)
+	usersHandler := users.NewHandler(usersService, log)
+
+	// Dependency injection: Billing (RevenueCat webhooks)
+	billingRepo := billing.NewPostgresRepository(pool)
+	billingService := billing.NewService(billingRepo, cfg.RevenueCatWebhookSecret, log)
+	billingHandler := billing.NewHandler(billingService, log)
+
+	// Dependency injection: Expo Push Notifications client (ready for niche modules)
+	pushClient := push.NewExpoClient(usersRepo, log)
+	_ = pushClient
+
 	authMiddleware := middleware.AuthJWT(cfg.JWTAccessSecret)
 
 	// HTTP Router (Go 1.22+ enhanced net/http ServeMux)
@@ -69,6 +86,9 @@ func main() {
 	mux.HandleFunc("POST /api/v1/auth/login", authHandler.Login)
 	mux.HandleFunc("POST /api/v1/auth/refresh", authHandler.Refresh)
 	mux.Handle("GET /api/v1/users/me", authMiddleware(http.HandlerFunc(authHandler.Me)))
+	mux.Handle("POST /api/v1/users/device-token", authMiddleware(http.HandlerFunc(usersHandler.RegisterDeviceToken)))
+	mux.Handle("DELETE /api/v1/users/device-token", authMiddleware(http.HandlerFunc(usersHandler.DeleteDeviceToken)))
+	mux.HandleFunc("POST /api/v1/webhooks/revenuecat", billingHandler.HandleRevenueCatWebhook)
 
 	// Global middleware chain: Recovery -> CORS -> Router
 	var handler http.Handler = mux
