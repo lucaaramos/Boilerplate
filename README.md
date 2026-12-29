@@ -8,27 +8,33 @@ Boilerplate reutilizable diseñado como base para lanzar múltiples aplicaciones
 
 ## Estado actual del repositorio
 
-Actualmente el repositorio implementa la **base funcional del Backend en Go**, el esquema inicial de base de datos en **PostgreSQL** y la configuración de contenedores con **Docker Compose**:
+Actualmente el repositorio implementa la **base completa del monorepo** (Backend en Go + App Móvil en React Native/Expo + PostgreSQL + Docker Compose):
 
 - **Implementado:**
-  - API REST en Go con arquitectura limpia (`Handler -> Service -> Repository`).
-  - Configuración fail-fast por variables de entorno, logging estructurado (`slog`) y pool de conexiones PostgreSQL (`pgxpool`).
-  - Middlewares de recuperación de panics, CORS y autenticación JWT (`Bearer`).
-  - Módulo `auth` completo: registro, login, renovación de tokens (`refresh`) y perfil del usuario autenticado (`me`), con tests unitarios.
-  - Módulo `users` completo: registro (`UPSERT`) y eliminación de `device_tokens` para Expo Push Notifications, con tests unitarios.
-  - Módulo `billing`: recepción de webhooks de RevenueCat con validación de secreto en tiempo constante, idempotencia transaccional y sincronización de `users.is_pro` / `pro_expires_at`, con tests unitarios.
-  - Cliente `push`: integración con Expo Push Notifications API v2 (`ExpoClient.SendToUser`) con tests usando `httptest.NewServer`.
-  - Migraciones SQL iniciales para usuarios, tokens de dispositivos y eventos de suscripción.
-  - Entorno contenerizado con `Dockerfile` multi-stage y `docker-compose.yml`.
-- **Planificado (definido en `architecture.md`, aún no creado en este repositorio):**
-  - Aplicación móvil (`mobile/` con React Native + Expo + TypeScript).
-  - Rate limiting en middleware y módulos de negocio por nicho (`internal/modules/`).
+  - **Backend (`backend/`):**
+    - API REST en Go con arquitectura limpia (`Handler -> Service -> Repository`).
+    - Configuración fail-fast por variables de entorno, logging estructurado (`slog`) y pool de conexiones PostgreSQL (`pgxpool`).
+    - Middlewares de recuperación de panics, CORS y autenticación JWT (`Bearer`).
+    - Módulo `auth` completo: registro, login, renovación de tokens (`refresh`) y perfil del usuario autenticado (`me`), con tests unitarios.
+    - Módulo `users` completo: registro (`UPSERT`) y eliminación de `device_tokens` para Expo Push Notifications, con tests unitarios.
+    - Módulo `billing`: recepción de webhooks de RevenueCat con validación de secreto en tiempo constante, idempotencia transaccional y sincronización de `users.is_pro` / `pro_expires_at`, con tests unitarios.
+    - Cliente `push`: integración con Expo Push Notifications API v2 (`ExpoClient.SendToUser`) con tests usando `httptest.NewServer`.
+    - Migraciones SQL iniciales para usuarios, tokens de dispositivos y eventos de suscripción.
+    - Entorno contenerizado con `Dockerfile` multi-stage y `docker-compose.yml`.
+  - **Mobile (`mobile/`):**
+    - Proyecto Expo + TypeScript estricto + Expo Router + NativeWind (Tailwind CSS) + Zustand + TanStack Query + Axios.
+    - Configuración dinámica por entorno en `app.config.ts` (`EXPO_PUBLIC_*`).
+    - Capa core reutilizable (`src/core/`): cliente Axios con cola de refresh automático de JWT en `401`, store de autenticación con `expo-secure-store`, wrapper seguro de RevenueCat (con fallback automático para Expo Go), registro de Expo Push Tokens y componentes UI base (`Button`, `Input`, `ScreenContainer`, `Card`).
+    - Rutas base: `(auth)/login`, `(auth)/register`, `(tabs)/index`, `(tabs)/settings` y modal `paywall`.
+- **Planificado (definido en `architecture.md`):**
+  - Rate limiting en middleware y módulos de negocio específicos de cada nicho (`backend/internal/modules/` y `mobile/src/features/`).
 
 ---
 
 ## Stack tecnológico
 
-- **Lenguaje:** Go `1.26.0` (router estándar `net/http` `ServeMux` con enrutamiento por método y ruta)
+- **Mobile (`mobile/`):** React Native + Expo (`~52`) + TypeScript (`strict`) + Expo Router + NativeWind (Tailwind CSS) + Zustand + TanStack Query + Axios + `expo-secure-store` + `expo-notifications` + `react-native-purchases` (RevenueCat)
+- **Backend (`backend/`):** Go `1.26.0` (router estándar `net/http` `ServeMux` con enrutamiento por método y ruta)
 - **Base de datos:** PostgreSQL `16` (`postgres:16-alpine`) + driver [`pgx/v5`](https://github.com/jackc/pgx) (`pgxpool`)
 - **Autenticación y seguridad:**
   - [`golang-jwt/jwt/v5`](https://github.com/golang-jwt/jwt) (JWT firmados con `HS256`)
@@ -48,6 +54,24 @@ Actualmente el repositorio implementa la **base funcional del Backend en Go**, e
 ├── architecture.md                               # Diseño de arquitectura objetivo del monorepo
 ├── docker-compose.yml                            # Orquestación local de PostgreSQL y la API Go
 ├── README.md                                     # Documentación del proyecto
+├── mobile/                                       # App móvil en Expo (React Native + TypeScript)
+│   ├── .env.example                              # Variables de entorno EXPO_PUBLIC_*
+│   ├── app.config.ts                             # Configuración dinámica de Expo por entorno
+│   ├── package.json                              # Dependencias y scripts de la app móvil
+│   ├── tsconfig.json                             # TypeScript estricto + alias @/*
+│   ├── app/                                      # Rutas (Expo Router)
+│   │   ├── _layout.tsx                           # QueryClientProvider, hydrate() y protección de rutas
+│   │   ├── paywall.tsx                           # Modal de suscripción (RevenueCat)
+│   │   ├── (auth)/                               # Flujo de autenticación (login, register)
+│   │   └── (tabs)/                               # Navegación principal (index, settings)
+│   └── src/
+│       ├── core/                                 # [REUTILIZABLE] Infraestructura móvil base
+│       │   ├── api/                              # Cliente Axios, interceptores JWT y tipos de error
+│       │   ├── auth/                             # Store Zustand, servicio auth y hook useAuth
+│       │   ├── billing/                          # Wrapper RevenueCat (con fallback Expo Go) y useSubscription
+│       │   ├── notifications/                    # Hook usePushNotifications (Expo Push Token)
+│       │   └── ui/                               # Button, Input, ScreenContainer, Card (NativeWind)
+│       └── features/                             # [NICHO] Módulos específicos de cada app
 └── backend/
     ├── Dockerfile                                # Build multi-stage del binario Go sobre Alpine
     ├── go.mod                                    # Definición del módulo y dependencias Go
@@ -339,9 +363,51 @@ export JWT_REFRESH_SECRET="change-me-refresh-secret-at-least-32-chars"
 go run ./cmd/api
 ```
 
-### Ejecutar los tests
+### Ejecutar los tests del backend
 
 ```bash
 cd backend
 go test -v ./...
+```
+
+---
+
+## Cómo ejecutar la app móvil (`mobile/`) contra el backend local
+
+### 1. Levantar el backend y aplicar migraciones
+
+Desde la raíz del monorepo:
+
+```bash
+cp .env.example .env
+docker compose up --build -d
+docker compose exec -T db psql -U postgres -d boilerplate < backend/migrations/000001_init_base_tables.up.sql
+```
+
+### 2. Configurar variables de entorno e instalar dependencias de `mobile/`
+
+```bash
+cd mobile
+cp .env.example .env
+npm install
+```
+
+Ajusta `EXPO_PUBLIC_API_URL` en `mobile/.env` según dónde ejecutes la app:
+- **Simulador iOS (macOS):** `http://localhost:8080`
+- **Emulador Android:** `http://10.0.2.2:8080`
+- **Dispositivo físico en la misma red Wi-Fi:** `http://<IP_LOCAL_DE_TU_PC>:8080`
+
+> Nota: Si dejas vacías `EXPO_PUBLIC_REVENUECAT_IOS_KEY` / `EXPO_PUBLIC_REVENUECAT_ANDROID_KEY` o corres en **Expo Go**, el wrapper de RevenueCat degrada automáticamente a modo simulado sin crashear.
+
+### 3. Iniciar Expo y verificar tipos
+
+```bash
+# Verificar TypeScript estricto
+npm run typecheck
+
+# Iniciar servidor de desarrollo Expo
+npm start
+# O abrir directamente en simulador/emulador:
+npm run ios
+npm run android
 ```
